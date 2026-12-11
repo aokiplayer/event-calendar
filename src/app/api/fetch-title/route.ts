@@ -143,6 +143,9 @@ export async function GET(req: NextRequest) {
     // connpass はスクレイピング禁止のため HTML は取りに行かず、公式 API だけを使う
     if ("connpassUrl" in result) {
       const eventId = parseConnpassEventId(result.connpassUrl);
+      if (!eventId) {
+        console.warn("[connpass] URL is not an event page; skipping API call");
+      }
       const title = eventId ? await fetchConnpassTitle(eventId) : null;
       return NextResponse.json({ title: title ?? "" });
     }

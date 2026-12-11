@@ -38,10 +38,17 @@ export function isConnpassUrl(urlString: string): boolean {
   }
 }
 
-/** API でタイトルを取得する。キー未設定・該当なし・429 などのエラー時は null */
+/**
+ * API でタイトルを取得する。キー未設定・該当なし・429 などのエラー時は null。
+ * 取れなかったときは理由をログに出す（キーの値・レスポンス本文は出さない）。
+ */
 export async function fetchConnpassTitle(eventId: number): Promise<string | null> {
-  const apiKey = process.env.CONNPASS_API_KEY;
-  if (!apiKey) return null;
+  // 環境変数に貼り付けたときの前後の空白・改行を除く（改行が残ると fetch がヘッダー不正で例外を投げる）
+  const apiKey = process.env.CONNPASS_API_KEY?.trim();
+  if (!apiKey) {
+    console.warn("[connpass] CONNPASS_API_KEY is not set; skipping API call");
+    return null;
+  }
 
   try {
     const res = await fetch(`${API_URL}?event_id=${eventId}&count=1`, {
@@ -50,16 +57,37 @@ export async function fetchConnpassTitle(eventId: number): Promise<string | null
       redirect: "error",
     });
     if (!res.ok) {
-      // 401: キー不正 / 429: スロットリング。中身はログに出さない（キーを含めないため状態だけ）
+      // 401: キー不正 / 429: スロットリング
       console.warn(`[connpass] API returned ${res.status} for event ${eventId}`);
+      return null;
+    }
+    // AWS WAF のチャレンジは 202（res.ok が true）で JSON 以外を返すので、ここで見分ける
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      const wafAction = res.headers.get("x-amzn-waf-action");
+      await res.body?.cancel();
+      console.warn(
+        `[connpass] API returned non-JSON for event ${eventId}: status=${res.status} content-type=${contentType || "(none)"} waf-action=${wafAction ?? "(none)"}`,
+      );
       return null;
     }
     const data: unknown = await res.json();
     const events = (data as { events?: unknown }).events;
-    if (!Array.isArray(events) || events.length === 0) return null;
+    if (!Array.isArray(events) || events.length === 0) {
+      console.warn(`[connpass] no event found for event ${eventId}`);
+      return null;
+    }
     const title = (events[0] as { title?: unknown }).title;
-    return typeof title === "string" && title.trim() ? title.trim() : null;
-  } catch {
+    if (typeof title === "string" && title.trim()) {
+      console.info(`[connpass] fetched title for event ${eventId}`);
+      return title.trim();
+    }
+    console.warn(`[connpass] event ${eventId} has no title`);
+    return null;
+  } catch (e) {
+    // タイムアウト・通信エラーなど。エラーの種類とメッセージだけ出す
+    const reason = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+    console.warn(`[connpass] API request failed for event ${eventId}: ${reason}`);
     return null;
   }
 }
